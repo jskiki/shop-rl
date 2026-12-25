@@ -6,6 +6,8 @@ dependencies = []
 
 [tool.uv]
 package = false
+# shop 只在商城镜像里安装；本地开发和检查时两组都要
+default-groups = ["dev", "shop"]
 
 [tool.ruff]
 line-length = 100
@@ -48,4 +50,9 @@ dev = [
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
+]
+shop = [
+    "fastapi>=0.168.4",
+    "httpx>=0.29.0",
+    "uvicorn>=0.58.0",
 ]

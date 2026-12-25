@@ -1,0 +1,42 @@
+# 启动一套：docker compose -f shop/compose.yml up -d --build --wait
+# 再启动一套：换一个项目名和端口
+#   GATEWAY_PORT=8100 docker compose -p shop-2 -f shop/compose.yml up -d --build --wait
+name: shop-1
+
+x-service: &service
+  image: shop-rl/shop:dev
+  build:
+    context: ..
+    dockerfile: shop/Dockerfile
+  init: true
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 20s
+    start_interval: 1s
+
+services:
+  gateway:
+    <<: *service
+    command: uvicorn shop.gateway:app --host 0.0.0.0 --port 8000
+    # 只有网关对宿主机开放，其他服务只能在这套商城自己的网络里访问
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
+    depends_on:
+      order: {condition: service_healthy}
+
+  order:
+    <<: *service
+    command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
+    depends_on:
+      inventory: {condition: service_healthy}
+      payment: {condition: service_healthy}
+
+  inventory:
+    <<: *service
+    command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
+
+  payment:
+    <<: *service
+    command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
