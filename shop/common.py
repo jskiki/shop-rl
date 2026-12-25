@@ -1,26 +1,34 @@
 """四个服务共用的部分：创建应用，以及调用下游服务。"""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
+from shop.storage import postgres_pool, redis_client
+
 SKU_PATTERN = r"^sku-\d{3}$"
 DOWNSTREAM_TIMEOUT_SECONDS = 2.0
 
 
-@asynccontextmanager
-async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # 整个进程共用一个客户端，这样连接可以复用
-    async with httpx.AsyncClient(timeout=DOWNSTREAM_TIMEOUT_SECONDS) as client:
-        app.state.http = client
-        yield
+# 创建服务，不同的服务有不同的资源
+def create_app(name: str, *, postgres: bool = False, redis: bool = False) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # 连接在启动时建好，整个进程共用；退出时由 stack 按相反顺序关闭
+        async with AsyncExitStack() as stack:
+            client = httpx.AsyncClient(timeout=DOWNSTREAM_TIMEOUT_SECONDS)
+            # app.state，FastAPI应用实例上挂载的共享资源
+            app.state.http = await stack.enter_async_context(client)
+            if postgres:
+                app.state.db = await stack.enter_async_context(postgres_pool())
+            if redis:
+                app.state.redis = await stack.enter_async_context(redis_client())
+            yield
 
-
-def create_app(name: str) -> FastAPI:
-    app = FastAPI(title=name, lifespan=_lifespan)
+    app = FastAPI(title=name, lifespan=lifespan)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

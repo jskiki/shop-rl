@@ -1,52 +1,121 @@
-"""在一个进程里把四个服务连起来，不需要启动 Docker。"""
+"""四个服务在一个进程里连起来，PostgreSQL 和 Redis 用 Docker 启动真实的。"""
 
 import asyncio
-from collections.abc import Iterator
+import os
+import subprocess
+from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from fastapi import FastAPI
+from redis import Redis
 
 from shop import gateway, inventory, order, payment
 
+COMPOSE_FILE = Path(__file__).parent.parent / "shop" / "compose.yml"
+SERVICES = {
+    "gateway": gateway.app,
+    "order": order.app,
+    "inventory": inventory.app,
+    "payment": payment.app,
+}
 
-def _connect(app: FastAPI, **downstreams: FastAPI) -> None:
-    """把 http://<服务名> 的请求直接交给对应的应用；没列出的服务一律连不上。"""
+
+def _run(*command: str) -> str:
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def storage() -> Iterator[tuple[psycopg.Connection, Redis]]:
+    # 项目名带进程号，不会碰到正在运行的商城
+    compose = ("docker", "compose", "-p", f"shop-test-{os.getpid()}", "-f", str(COMPOSE_FILE))
+
+    def address(service: str) -> str:
+        # 不开放端口，直接用容器在 Docker 网络里的 IP（只在 Linux 上可行）
+        container = _run(*compose, "ps", "-q", service)
+        template = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+        return _run("docker", "inspect", "-f", template, container)
+
+    try:
+        _run(*compose, "up", "-d", "--wait", "postgres", "redis")
+        os.environ["DATABASE_URL"] = f"postgresql://shop:shop@{address('postgres')}:5432/shop"
+        os.environ["REDIS_URL"] = f"redis://{address('redis')}:6379/0"
+        with (
+            psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+            Redis.from_url(os.environ["REDIS_URL"]) as cache,
+        ):
+            yield db, cache
+    finally:
+        _run(*compose, "down", "-t", "1")
+
+
+@pytest.fixture(autouse=True)
+def db(storage: tuple[psycopg.Connection, Redis]) -> psycopg.Connection:
+    """每个测试开始前恢复数据：sku-001 剩 5 件，sku-002 没有库存。"""
+    db, cache = storage
+    db.execute("TRUNCATE orders")
+    db.execute("UPDATE stock SET available = CASE sku WHEN 'sku-001' THEN 5 ELSE 0 END")
+    cache.flushall()
+    return db
+
+
+def _available(db: psycopg.Connection, sku: str) -> int:
+    row = db.execute("SELECT available FROM stock WHERE sku = %s", (sku,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _order_statuses(db: psycopg.Connection) -> list[str]:
+    return [row[0] for row in db.execute("SELECT status FROM orders")]
+
+
+@asynccontextmanager
+async def _running_shop(down: str = "") -> AsyncIterator[httpx.AsyncClient]:
+    """启动四个服务，返回访问网关的客户端。down 指定的服务连不上。"""
 
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
-    app.state.http = httpx.AsyncClient(
-        transport=httpx.MockTransport(refuse),
-        mounts={f"http://{name}": httpx.ASGITransport(app=a) for name, a in downstreams.items()},
-    )
+    def transport(app: FastAPI) -> httpx.ASGITransport:
+        # 服务内部出错时返回 500，和真实部署一样，而不是把异常抛给测试
+        return httpx.ASGITransport(app=app, raise_app_exceptions=False)
+
+    async with AsyncExitStack() as stack:
+        for app in SERVICES.values():
+            await stack.enter_async_context(app.router.lifespan_context(app))
+        network = httpx.AsyncClient(
+            transport=httpx.MockTransport(refuse),
+            mounts={f"http://{n}": transport(a) for n, a in SERVICES.items() if n != down},
+        )
+        for app in SERVICES.values():
+            app.state.http = network
+        client = httpx.AsyncClient(transport=transport(gateway.app), base_url="http://gateway")
+        yield await stack.enter_async_context(client)
 
 
-@pytest.fixture(autouse=True)
-def shop(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(inventory, "_available", {"sku-001": 5, "sku-002": 0})
-    _connect(gateway.app, order=order.app)
-    _connect(order.app, inventory=inventory.app, payment=payment.app)
-    yield
+def _place_orders(*bodies: dict[str, Any], down: str = "") -> list[httpx.Response]:
+    """同时下多个订单。"""
 
-
-def _place_order(body: dict[str, Any]) -> httpx.Response:
-    async def send() -> httpx.Response:
-        transport = httpx.ASGITransport(app=gateway.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client:
-            return await client.post("/orders", json=body)
+    async def send() -> list[httpx.Response]:
+        async with _running_shop(down) as client:
+            return await asyncio.gather(*(client.post("/orders", json=body) for body in bodies))
 
     return asyncio.run(send())
 
 
-def test_order_goes_through_all_services_and_reduces_stock() -> None:
-    reply = _place_order({"sku": "sku-001", "quantity": 2})
+def test_order_reduces_stock_and_is_saved_as_paid(db: psycopg.Connection) -> None:
+    [reply] = _place_orders({"sku": "sku-001", "quantity": 2})
 
     assert reply.status_code == 201
     assert reply.json()["amount_cents"] == 200
-    assert reply.json()["payment_id"]
-    assert inventory._available["sku-001"] == 3
+    assert _available(db, "sku-001") == 3
+    assert _order_statuses(db) == ["paid"]
 
 
 @pytest.mark.parametrize(
@@ -58,11 +127,54 @@ def test_order_goes_through_all_services_and_reduces_stock() -> None:
         ({"sku": "../payments", "quantity": 1}, 422),  # 商品编号不合法
     ],
 )
-def test_rejected_orders_keep_their_status_code(body: dict[str, Any], status: int) -> None:
-    assert _place_order(body).status_code == status
+def test_rejected_orders_change_nothing(
+    db: psycopg.Connection, body: dict[str, Any], status: int
+) -> None:
+    [reply] = _place_orders(body)
+
+    assert reply.status_code == status
+    assert _available(db, "sku-001") == 5
+    assert _order_statuses(db) == []
 
 
-def test_unreachable_payment_is_reported_as_502() -> None:
-    _connect(order.app, inventory=inventory.app)
+def test_concurrent_orders_never_oversell(db: psycopg.Connection) -> None:
+    replies = _place_orders(*[{"sku": "sku-001", "quantity": 1}] * 20)
 
-    assert _place_order({"sku": "sku-001", "quantity": 1}).status_code == 502
+    codes = [reply.status_code for reply in replies]
+    assert (codes.count(201), codes.count(409)) == (5, 15)
+    assert _available(db, "sku-001") == 0
+
+
+def test_second_stock_query_is_served_from_cache(
+    db: psycopg.Connection, storage: tuple[psycopg.Connection, Redis]
+) -> None:
+    async def query_twice() -> tuple[Any, Any]:
+        async with _running_shop():
+            http: httpx.AsyncClient = inventory.app.state.http
+            first = await http.get("http://inventory/stock/sku-001")
+            db.execute("UPDATE stock SET available = 4 WHERE sku = 'sku-001'")
+            second = await http.get("http://inventory/stock/sku-001")
+            return first.json(), second.json()
+
+    first, second = asyncio.run(query_twice())
+
+    assert first == second == {"sku": "sku-001", "available": 5, "price_cents": 100}
+    assert 0 < storage[1].pttl("stock:sku-001") <= inventory.CACHE_SECONDS * 1000  # type: ignore[operator]
+
+
+def test_payment_failure_leaves_a_pending_order(db: psycopg.Connection) -> None:
+    [reply] = _place_orders({"sku": "sku-001", "quantity": 1}, down="payment")
+
+    assert reply.status_code == 502
+    assert _order_statuses(db) == ["pending"]
+
+
+def test_order_fails_when_redis_is_unreachable(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+
+    [reply] = _place_orders({"sku": "sku-001", "quantity": 1})
+
+    assert reply.status_code == 502
+    assert _available(db, "sku-001") == 5

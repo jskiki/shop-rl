@@ -17,6 +17,9 @@ x-service: &service
     start_period: 20s
     start_interval: 1s
 
+# 数据库只在这套商城的内部网络里，密码不用于保密
+x-database-url: &database-url postgresql://shop:shop@postgres:5432/shop
+
 services:
   gateway:
     <<: *service
@@ -29,14 +32,53 @@ services:
   order:
     <<: *service
     command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
+    environment:
+      DATABASE_URL: *database-url
     depends_on:
+      postgres: {condition: service_healthy}
       inventory: {condition: service_healthy}
       payment: {condition: service_healthy}
 
   inventory:
     <<: *service
     command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
 
   payment:
     <<: *service
     command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
+
+  # 数据放在内存盘（tmpfs）：每次启动都是同样的初始数据，关闭后不留垃圾
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+    # 把宿主机上的文件挂载到容器内部，ro表示只读
+    volumes: ["./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro"]
+    tmpfs: [/var/lib/postgresql]
+    healthcheck:
+      # 初始化期间数据库只接受本地 socket 连接，所以要用 127.0.0.1 检查
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, shop]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  redis:
+    image: redis:8.12.2-alpine
+    command: redis-server --save "" --appendonly no
+    tmpfs: [/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s

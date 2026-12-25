@@ -1,16 +1,19 @@
-"""库存：查询和扣减。数据暂时放在内存里，第 2 步换成 PostgreSQL 和 Redis。"""
+"""库存：查询先走 Redis，扣减直接改 PostgreSQL。"""
 
-from fastapi import HTTPException
+import json
+from typing import Any
+
+from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
+from redis.asyncio import Redis
 
 from shop.common import SKU_PATTERN, create_app
+from shop.storage import Database
 
-INITIAL_STOCK = 1_000_000
+# 缓存最多落后这么久。落后没有关系，扣减时以 PostgreSQL 为准
+CACHE_SECONDS = 10
 
-app = create_app("inventory")
-
-_available = {f"sku-{n:03d}": INITIAL_STOCK for n in range(1, 21)}
-_price_cents = {f"sku-{n:03d}": n * 100 for n in range(1, 21)}
+app = create_app("inventory", postgres=True, redis=True)
 
 
 class Reservation(BaseModel):
@@ -19,18 +22,36 @@ class Reservation(BaseModel):
 
 
 @app.get("/stock/{sku}")
-async def get_stock(sku: str) -> dict[str, str | int]:
-    if sku not in _available:
+async def get_stock(sku: str, request: Request) -> dict[str, Any]:
+    cache: Redis = request.app.state.redis
+    cached = await cache.get(f"stock:{sku}")
+    if cached is not None:
+        return json.loads(cached)
+
+    db: Database = request.app.state.db
+    async with db.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT sku, available, price_cents FROM stock WHERE sku = %s", (sku,)
+        )
+        stock = await cursor.fetchone()
+    if stock is None:
         raise HTTPException(404, "unknown sku")
-    return {"sku": sku, "available": _available[sku], "price_cents": _price_cents[sku]}
+    await cache.set(f"stock:{sku}", json.dumps(stock), ex=CACHE_SECONDS)
+    return stock
 
 
 @app.post("/reservations", status_code=201)
-async def reserve(body: Reservation) -> dict[str, str | int]:
-    if body.sku not in _available:
-        raise HTTPException(404, "unknown sku")
-    # 查询和扣减之间可能有别的订单，所以扣减时必须再检查一次
-    if _available[body.sku] < body.quantity:
+async def reserve(body: Reservation, request: Request) -> dict[str, Any]:
+    db: Database = request.app.state.db
+    async with db.connection() as conn:
+        # 检查和扣减写在同一条 SQL 里，两个订单同时抢最后一件也不会超卖
+        cursor = await conn.execute(
+            "UPDATE stock SET available = available - %(quantity)s"
+            " WHERE sku = %(sku)s AND available >= %(quantity)s"
+            " RETURNING sku, available",
+            body.model_dump(),
+        )
+        stock = await cursor.fetchone()
+    if stock is None:
         raise HTTPException(409, "insufficient stock")
-    _available[body.sku] -= body.quantity
-    return {"sku": body.sku, "available": _available[body.sku]}
+    return stock
