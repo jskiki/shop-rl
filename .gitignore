@@ -8,3 +8,16 @@ __pycache__/
 .env.*
 !.env.example
 .DS_Store
+
+# 案例数据、模型权重和训练输出（开头的 / 表示只匹配仓库根目录）
+/data/
+/models/
+/checkpoints/
+/outputs/
+/runs/
+/wandb/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth

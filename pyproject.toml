@@ -31,11 +31,15 @@ root_packages = ["core", "datasources", "shop", "casegen", "rewards", "train", "
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "core 不得引用其他目录"
+name = "core 不得引用其他目录和框架"
 type = "forbidden"
 source_modules = ["core"]
 # 新增顶层目录时，这里和 root_packages 都要加上
-forbidden_modules = ["datasources", "shop", "casegen", "rewards", "train", "evals", "app", "tests"]
+forbidden_modules = [
+    "datasources", "shop", "casegen", "rewards", "train", "evals", "app", "tests",
+    # 训练和应用框架，原因见 docs/adr/0001-core-no-frameworks.md
+    "langgraph", "verl", "trl",
+]
 
 [dependency-groups]
 dev = [
