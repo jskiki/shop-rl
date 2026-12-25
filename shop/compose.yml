@@ -20,6 +20,15 @@ x-service: &service
 # 数据库只在这套商城的内部网络里，密码不用于保密
 x-database-url: &database-url postgresql://shop:shop@postgres:5432/shop
 
+# 两个网络：
+#   default  网关、订单、库存和 PostgreSQL 在这里
+#   origin   真正的 Redis 和支付在这里，只有 toxiproxy 能连到它们
+# toxiproxy 在 default 里使用 redis 和 payment 这两个名字，其他服务不知道中间有代理，
+# 报错日志里也不会出现 toxiproxy
+networks:
+  default:
+  origin:
+
 services:
   gateway:
     <<: *service
@@ -37,7 +46,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       inventory: {condition: service_healthy}
-      payment: {condition: service_healthy}
+      toxiproxy: {condition: service_healthy}
 
   inventory:
     <<: *service
@@ -47,11 +56,33 @@ services:
       REDIS_URL: redis://redis:6379/0
     depends_on:
       postgres: {condition: service_healthy}
-      redis: {condition: service_healthy}
+      toxiproxy: {condition: service_healthy}
 
   payment:
     <<: *service
     command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
+    networks:
+      origin: {aliases: [payment-origin]}
+
+  # 用来制造网络问题。控制接口只在容器内部监听，要这样操作：
+  #   docker compose -f shop/compose.yml exec toxiproxy /toxiproxy-cli list
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: [-config=/etc/toxiproxy.json]
+    volumes: ["./toxiproxy.json:/etc/toxiproxy.json:ro"]
+    networks:
+      default: {aliases: [redis, payment]}
+      origin:
+    depends_on:
+      redis: {condition: service_healthy}
+      payment: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /toxiproxy-cli, list]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
 
   # 数据放在内存盘（tmpfs）：每次启动都是同样的初始数据，关闭后不留垃圾
   postgres:
@@ -74,6 +105,8 @@ services:
   redis:
     image: redis:8.12.2-alpine
     command: redis-server --save "" --appendonly no
+    networks:
+      origin: {aliases: [redis-origin]}
     tmpfs: [/data]
     healthcheck:
       test: [CMD, redis-cli, ping]
