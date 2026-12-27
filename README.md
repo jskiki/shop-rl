@@ -18,10 +18,22 @@ uv run pre-commit run --all-files
 
 ## 商城
 
-启动一套（同时启动多套的写法见 `shop/compose.yml` 开头）：
+用最新一次提交启动一套（没有提交的改动不会包含在内）：
 
 ```bash
-docker compose -f shop/compose.yml up -d --build --wait
+uv run python -m shop.ops.up
+```
+
+同时再启动一套，换一个名字和两个端口：
+
+```bash
+uv run python -m shop.ops.up --project shop-2 --gateway-port 8100 --grafana-port 3100
+```
+
+关闭（数据会清空）：
+
+```bash
+docker compose -p shop-1 -f shop/compose.yml down
 ```
 
 匀速下单（种子相同，下单的顺序和内容就相同）：

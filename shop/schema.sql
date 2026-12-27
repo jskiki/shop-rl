@@ -17,6 +17,16 @@ CREATE TABLE orders (
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 
+-- 发布记录，由 shop/ops/release.py 写入；没有发布过时是空表
+CREATE TABLE releases (
+    released_at timestamptz NOT NULL,
+    service     text NOT NULL,
+    old_version text NOT NULL,
+    new_version text NOT NULL,
+    note        text NOT NULL,
+    diff        text NOT NULL
+);
+
 -- 20 种商品：sku-001 到 sku-020，单价 1 到 20 元，各 100 万件（初始化）
 INSERT INTO stock (sku, available, price_cents)
 SELECT 'sku-' || lpad(n::text, 3, '0'), 1000000, n * 100

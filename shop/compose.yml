@@ -1,7 +1,6 @@
-# 启动一套：docker compose -f shop/compose.yml up -d --build --wait
-# 再启动一套：换一个项目名和两个端口
-#   GATEWAY_PORT=8100 GRAFANA_PORT=3100 docker compose -p shop-2 -f shop/compose.yml up -d --build --wait
-# 切换某个服务的版本：用 shop/ops/release.py，它会设置 ORDER_VERSION 这类变量
+# 启动用 shop/ops/up.py，切换某个服务的版本用 shop/ops/release.py。
+# 镜像由这两个脚本按提交编号制作，这里不写 build，免得没提交的代码被标成某个提交。
+# 不通过脚本直接 up 会报错：找不到镜像 shop-rl/shop:use-shop-ops-up
 name: shop-1
 
 # 上报地址，以及每 5 秒上报一次指标（默认 60 秒，看不清故障的变化）
@@ -12,11 +11,11 @@ x-otel: &otel
   OTEL_SEMCONV_STABILITY_OPT_IN: http
 
 x-service: &service
-  image: shop-rl/shop:dev
-  environment: *otel
-  build:
-    context: ..
-    dockerfile: shop/Dockerfile
+  image: shop-rl/shop:${SHOP_VERSION:-use-shop-ops-up}
+  pull_policy: never
+  environment:
+    <<: *otel
+    OTEL_RESOURCE_ATTRIBUTES: service.version=${SHOP_VERSION:-}
   init: true
   healthcheck:
     test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
@@ -49,11 +48,11 @@ services:
 
   order:
     <<: *service
-    image: shop-rl/shop:${ORDER_VERSION:-dev}
+    image: shop-rl/shop:${ORDER_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
     command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
     environment:
       <<: *otel
-      OTEL_RESOURCE_ATTRIBUTES: service.version=${ORDER_VERSION:-dev}
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${ORDER_VERSION:-${SHOP_VERSION:-}}
       DATABASE_URL: *database-url
     depends_on:
       postgres: {condition: service_healthy}
@@ -62,11 +61,11 @@ services:
 
   inventory:
     <<: *service
-    image: shop-rl/shop:${INVENTORY_VERSION:-dev}
+    image: shop-rl/shop:${INVENTORY_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
     command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
     environment:
       <<: *otel
-      OTEL_RESOURCE_ATTRIBUTES: service.version=${INVENTORY_VERSION:-dev}
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${INVENTORY_VERSION:-${SHOP_VERSION:-}}
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -75,11 +74,11 @@ services:
 
   payment:
     <<: *service
-    image: shop-rl/shop:${PAYMENT_VERSION:-dev}
+    image: shop-rl/shop:${PAYMENT_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
     command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
     environment:
       <<: *otel
-      OTEL_RESOURCE_ATTRIBUTES: service.version=${PAYMENT_VERSION:-dev}
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${PAYMENT_VERSION:-${SHOP_VERSION:-}}
     networks:
       origin: {aliases: [payment-origin]}
 

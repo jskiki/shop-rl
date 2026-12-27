@@ -18,7 +18,8 @@ import httpx
 
 SKUS = [f"sku-{number:03d}" for number in range(1, 21)]
 MAX_QUANTITY = 3
-TIMEOUT_SECONDS = 10.0
+# 比网关的超时（10 秒）长，这样超时也能收到网关的回复
+TIMEOUT_SECONDS = 15.0
 
 
 @dataclass

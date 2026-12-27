@@ -19,15 +19,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ("order", "inventory", "payment")
 
 RECORD_SQL = """
-SET client_min_messages = warning;  -- 表已存在时不提示
-CREATE TABLE IF NOT EXISTS releases (
-    released_at timestamptz NOT NULL,
-    service     text NOT NULL,
-    old_version text NOT NULL,
-    new_version text NOT NULL,
-    note        text NOT NULL,
-    diff        text NOT NULL
-);
 INSERT INTO releases
 SELECT released_at, service, old_version, new_version, note, diff
 FROM json_populate_record(NULL::releases, $record${record}$record$);
@@ -46,6 +37,15 @@ def run(*command: str, stdin: str | None = None, env: dict[str, str] | None = No
     if done.returncode != 0:
         raise SystemExit(f"命令失败：{' '.join(command[:6])} …")
     return done.stdout.strip()
+
+
+def compose_command(project: str) -> tuple[str, ...]:
+    return ("docker", "compose", "-p", project, "-f", "shop/compose.yml")
+
+
+def resolve_version(ref: str) -> str:
+    """把分支名、标签或 HEAD 换成提交编号。"""
+    return run("git", "rev-parse", "--short=7", "--verify", f"{ref}^{{commit}}")
 
 
 def build_image(version: str) -> None:
@@ -86,8 +86,8 @@ def code_diff(service: str, old: str, new: str) -> str:
 
 
 def release(project: str, service: str, ref: str, note: str) -> None:
-    compose = ("docker", "compose", "-p", project, "-f", "shop/compose.yml")
-    version = run("git", "rev-parse", "--short=7", "--verify", f"{ref}^{{commit}}")
+    compose = compose_command(project)
+    version = resolve_version(ref)
 
     running = run(*compose, "ps", "-q", service).split()
     if len(running) != 1:

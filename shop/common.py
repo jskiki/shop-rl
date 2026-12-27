@@ -12,16 +12,17 @@ from shop.storage import postgres_pool, redis_client
 from shop.telemetry import logger, setup_telemetry
 
 SKU_PATTERN = r"^sku-\d{3}$"
-DOWNSTREAM_TIMEOUT_SECONDS = 2.0
 
 
 # 创建服务，不同的服务有不同的资源
-def create_app(name: str, *, postgres: bool = False, redis: bool = False) -> FastAPI:
+def create_app(
+    name: str, *, postgres: bool = False, redis: bool = False, downstream_timeout: float = 2.0
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 连接在启动时建好，整个进程共用；退出时由 stack 按相反顺序关闭
         async with AsyncExitStack() as stack:
-            client = httpx.AsyncClient(timeout=DOWNSTREAM_TIMEOUT_SECONDS)
+            client = httpx.AsyncClient(timeout=downstream_timeout)
             # app.state，FastAPI应用实例上挂载的共享资源
             app.state.http = await stack.enter_async_context(client)
             if postgres:

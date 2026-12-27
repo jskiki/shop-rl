@@ -169,6 +169,15 @@ def test_payment_failure_leaves_a_pending_order(db: psycopg.Connection) -> None:
     assert _order_statuses(db) == ["pending"]
 
 
+def test_gateway_waits_longer_than_all_order_calls_together() -> None:
+    async def read_timeout(app: FastAPI) -> float:
+        async with app.router.lifespan_context(app):
+            return app.state.http.timeout.read
+
+    # 订单依次调用：查库存、扣库存、付款
+    assert asyncio.run(read_timeout(gateway.app)) > 3 * asyncio.run(read_timeout(order.app))
+
+
 def test_order_fails_and_logs_errors_when_redis_is_unreachable(
     db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
