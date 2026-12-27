@@ -24,6 +24,12 @@ uv run pre-commit run --all-files
 docker compose -f shop/compose.yml up -d --build --wait
 ```
 
+匀速下单（种子相同，下单的顺序和内容就相同）：
+
+```bash
+uv run python -m shop.ops.load --rate 20 --duration 60 --seed 42
+```
+
 把订单服务切换到某次提交，并留下发布记录（回滚就是再发布一次旧版本）：
 
 ```bash
