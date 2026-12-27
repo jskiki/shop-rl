@@ -1,0 +1,8 @@
+# 默认什么都不放进镜像，只放行需要的
+*
+!pyproject.toml
+!uv.lock
+!shop
+**/__pycache__
+# 发布、压测脚本在宿主机上运行
+shop/ops

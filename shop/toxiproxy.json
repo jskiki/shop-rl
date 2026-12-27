@@ -1,0 +1,4 @@
+[
+  {"name": "redis", "listen": "0.0.0.0:6379", "upstream": "redis-origin:6379", "enabled": true},
+  {"name": "payment", "listen": "0.0.0.0:8000", "upstream": "payment-origin:8000", "enabled": true}
+]

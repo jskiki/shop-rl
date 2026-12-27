@@ -1,0 +1,148 @@
+# 启动用 shop/ops/up.py，切换某个服务的版本用 shop/ops/release.py。
+# 镜像由这两个脚本按提交编号制作，这里不写 build，免得没提交的代码被标成某个提交。
+# 不通过脚本直接 up 会报错：找不到镜像 shop-rl/shop:use-shop-ops-up
+name: shop-1
+
+# 上报地址，以及每 5 秒上报一次指标（默认 60 秒，看不清故障的变化）
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  # 使用新版的指标名称，耗时单位是秒
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+
+x-service: &service
+  image: shop-rl/shop:${SHOP_VERSION:-use-shop-ops-up}
+  pull_policy: never
+  environment:
+    <<: *otel
+    OTEL_RESOURCE_ATTRIBUTES: service.version=${SHOP_VERSION:-}
+  init: true
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 20s
+    start_interval: 1s
+
+# 数据库只在这套商城的内部网络里，密码不用于保密
+x-database-url: &database-url postgresql://shop:shop@postgres:5432/shop
+
+# 两个网络：
+#   default  网关、订单、库存和 PostgreSQL 在这里
+#   origin   真正的 Redis 和支付在这里，只有 toxiproxy 能连到它们
+# toxiproxy 在 default 里使用 redis 和 payment 这两个名字，其他服务不知道中间有代理，
+# 报错日志里也不会出现 toxiproxy
+networks:
+  default:
+  origin:
+
+services:
+  gateway:
+    <<: *service
+    command: uvicorn shop.gateway:app --host 0.0.0.0 --port 8000
+    # 只有网关和 Grafana 对宿主机开放，其他服务只能在这套商城自己的网络里访问
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
+    depends_on:
+      order: {condition: service_healthy}
+
+  order:
+    <<: *service
+    image: shop-rl/shop:${ORDER_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
+    command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${ORDER_VERSION:-${SHOP_VERSION:-}}
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres: {condition: service_healthy}
+      inventory: {condition: service_healthy}
+      toxiproxy: {condition: service_healthy}
+
+  inventory:
+    <<: *service
+    image: shop-rl/shop:${INVENTORY_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
+    command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${INVENTORY_VERSION:-${SHOP_VERSION:-}}
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: {condition: service_healthy}
+      toxiproxy: {condition: service_healthy}
+
+  payment:
+    <<: *service
+    image: shop-rl/shop:${PAYMENT_VERSION:-${SHOP_VERSION:-use-shop-ops-up}}
+    command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${PAYMENT_VERSION:-${SHOP_VERSION:-}}
+    networks:
+      origin: {aliases: [payment-origin]}
+
+  # 一个镜像包含 Grafana（界面）、Prometheus（指标）、Loki（日志）和 Tempo（调用链）
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    networks: [default, origin]
+    healthcheck:
+      test: [CMD, /otel-lgtm/docker/healthcheck.sh]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+      start_interval: 1s
+
+  # 用来制造网络问题。控制接口只在容器内部监听，要这样操作：
+  #   docker compose -f shop/compose.yml exec toxiproxy /toxiproxy-cli list
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: [-config=/etc/toxiproxy.json]
+    volumes: ["./toxiproxy.json:/etc/toxiproxy.json:ro"]
+    networks:
+      default: {aliases: [redis, payment]}
+      origin:
+    depends_on:
+      redis: {condition: service_healthy}
+      payment: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /toxiproxy-cli, list]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  # 数据放在内存盘（tmpfs）：每次启动都是同样的初始数据，关闭后不留垃圾
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+    # 把宿主机上的文件挂载到容器内部，ro表示只读
+    volumes: ["./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro"]
+    tmpfs: [/var/lib/postgresql]
+    healthcheck:
+      # 初始化期间数据库只接受本地 socket 连接，所以要用 127.0.0.1 检查
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, shop]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  redis:
+    image: redis:8.12.2-alpine
+    command: redis-server --save "" --appendonly no
+    networks:
+      origin: {aliases: [redis-origin]}
+    tmpfs: [/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
