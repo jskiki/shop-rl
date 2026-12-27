@@ -6,8 +6,10 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from shop.storage import postgres_pool, redis_client
+from shop.telemetry import logger, setup_telemetry
 
 SKU_PATTERN = r"^sku-\d{3}$"
 DOWNSTREAM_TIMEOUT_SECONDS = 2.0
@@ -29,6 +31,20 @@ def create_app(name: str, *, postgres: bool = False, redis: bool = False) -> Fas
             yield
 
     app = FastAPI(title=name, lifespan=lifespan)
+    setup_telemetry(app, name)
+
+    @app.exception_handler(Exception)
+    async def log_unexpected_error(request: Request, error: Exception) -> JSONResponse:
+        # 在请求的调用链里记日志，这样能从日志找到对应的调用链
+        logger.error(
+            "%s %s raised %s: %s",
+            request.method,
+            request.url.path,
+            type(error).__name__,
+            error,
+            exc_info=error,
+        )
+        return JSONResponse({"detail": "internal error"}, status_code=500)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -47,9 +63,13 @@ async def call(request: Request, method: str, url: str, json: Any = None) -> Any
     try:
         reply = await client.request(method, url, json=json)
     except httpx.HTTPError as error:
-        raise HTTPException(502, f"{method} {url} failed: {type(error).__name__}") from error
+        message = f"{method} {url} failed: {type(error).__name__}"
+        logger.error(message)
+        raise HTTPException(502, message) from error
     if reply.status_code >= 500:
-        raise HTTPException(502, f"{method} {url} returned {reply.status_code}")
+        message = f"{method} {url} returned {reply.status_code}"
+        logger.error(message)
+        raise HTTPException(502, message)
     if reply.status_code >= 400:
         raise HTTPException(reply.status_code, reply.json()["detail"])
     return reply.json()

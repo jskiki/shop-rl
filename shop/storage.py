@@ -1,7 +1,10 @@
 """PostgreSQL 和 Redis 的连接。地址从环境变量读取。"""
 
 import os
+from collections.abc import Iterable
 
+from opentelemetry import metrics
+from opentelemetry.metrics import CallbackOptions, Observation
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -14,7 +17,7 @@ type Database = AsyncConnectionPool[AsyncConnection[DictRow]]
 
 # 连接池
 def postgres_pool() -> Database:
-    return AsyncConnectionPool(
+    pool = AsyncConnectionPool(
         os.environ["DATABASE_URL"],
         connection_class=AsyncConnection[DictRow],
         # 每条 SQL 自己就是一个事务，不需要手动提交
@@ -25,6 +28,17 @@ def postgres_pool() -> Database:
         timeout=1.0,
         open=False,
     )
+
+    def connections(_: CallbackOptions) -> Iterable[Observation]:
+        stats = pool.get_stats()
+        idle = stats["pool_available"]
+        yield Observation(stats["pool_size"] - idle, {"state": "used"})
+        yield Observation(idle, {"state": "idle"})
+        yield Observation(stats["pool_max"], {"state": "max"})
+
+    # 每次上报指标时调用一次，记录连接池用了多少
+    metrics.get_meter("shop").create_observable_gauge("db_pool_connections", [connections])
+    return pool
 
 
 # Redis客户端

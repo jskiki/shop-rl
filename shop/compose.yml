@@ -1,10 +1,18 @@
 # 启动一套：docker compose -f shop/compose.yml up -d --build --wait
-# 再启动一套：换一个项目名和端口
-#   GATEWAY_PORT=8100 docker compose -p shop-2 -f shop/compose.yml up -d --build --wait
+# 再启动一套：换一个项目名和两个端口
+#   GATEWAY_PORT=8100 GRAFANA_PORT=3100 docker compose -p shop-2 -f shop/compose.yml up -d --build --wait
 name: shop-1
+
+# 上报地址，以及每 5 秒上报一次指标（默认 60 秒，看不清故障的变化）
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  # 使用新版的指标名称，耗时单位是秒
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
 
 x-service: &service
   image: shop-rl/shop:dev
+  environment: *otel
   build:
     context: ..
     dockerfile: shop/Dockerfile
@@ -33,7 +41,7 @@ services:
   gateway:
     <<: *service
     command: uvicorn shop.gateway:app --host 0.0.0.0 --port 8000
-    # 只有网关对宿主机开放，其他服务只能在这套商城自己的网络里访问
+    # 只有网关和 Grafana 对宿主机开放，其他服务只能在这套商城自己的网络里访问
     ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
     depends_on:
       order: {condition: service_healthy}
@@ -42,6 +50,7 @@ services:
     <<: *service
     command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
     environment:
+      <<: *otel
       DATABASE_URL: *database-url
     depends_on:
       postgres: {condition: service_healthy}
@@ -52,6 +61,7 @@ services:
     <<: *service
     command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
     environment:
+      <<: *otel
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -63,6 +73,19 @@ services:
     command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
     networks:
       origin: {aliases: [payment-origin]}
+
+  # 一个镜像包含 Grafana（界面）、Prometheus（指标）、Loki（日志）和 Tempo（调用链）
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    networks: [default, origin]
+    healthcheck:
+      test: [CMD, /otel-lgtm/docker/healthcheck.sh]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+      start_interval: 1s
 
   # 用来制造网络问题。控制接口只在容器内部监听，要这样操作：
   #   docker compose -f shop/compose.yml exec toxiproxy /toxiproxy-cli list

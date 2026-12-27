@@ -169,8 +169,8 @@ def test_payment_failure_leaves_a_pending_order(db: psycopg.Connection) -> None:
     assert _order_statuses(db) == ["pending"]
 
 
-def test_order_fails_when_redis_is_unreachable(
-    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+def test_order_fails_and_logs_errors_when_redis_is_unreachable(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
 
@@ -178,3 +178,10 @@ def test_order_fails_when_redis_is_unreachable(
 
     assert reply.status_code == 502
     assert _available(db, "sku-001") == 5
+    # 从出错的地方开始，每一层都留下一条错误日志
+    messages = [r.getMessage() for r in caplog.records if r.name == "shop"]
+    assert messages[0].startswith("GET /stock/sku-001 raised ConnectionError")
+    assert messages[1:] == [
+        "GET http://inventory:8000/stock/sku-001 returned 500",
+        "POST http://order:8000/orders returned 502",
+    ]

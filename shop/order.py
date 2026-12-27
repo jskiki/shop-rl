@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from shop.common import SKU_PATTERN, call, create_app
 from shop.storage import Database
+from shop.telemetry import logger
 
 INVENTORY_URL = os.getenv("INVENTORY_URL", "http://inventory:8000")
 PAYMENT_URL = os.getenv("PAYMENT_URL", "http://payment:8000")
@@ -54,6 +55,7 @@ async def create_order(body: OrderRequest, request: Request) -> dict[str, Any]:
     )
     async with db.connection() as conn:
         await conn.execute("UPDATE orders SET status = 'paid' WHERE order_id = %s", (order_id,))
+    logger.info("order placed: sku=%s quantity=%d", body.sku, body.quantity)
     return {
         "order_id": order_id,
         "payment_id": payment["payment_id"],
