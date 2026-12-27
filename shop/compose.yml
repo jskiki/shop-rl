@@ -1,6 +1,7 @@
 # 启动一套：docker compose -f shop/compose.yml up -d --build --wait
 # 再启动一套：换一个项目名和两个端口
 #   GATEWAY_PORT=8100 GRAFANA_PORT=3100 docker compose -p shop-2 -f shop/compose.yml up -d --build --wait
+# 切换某个服务的版本：用 shop/ops/release.py，它会设置 ORDER_VERSION 这类变量
 name: shop-1
 
 # 上报地址，以及每 5 秒上报一次指标（默认 60 秒，看不清故障的变化）
@@ -48,9 +49,11 @@ services:
 
   order:
     <<: *service
+    image: shop-rl/shop:${ORDER_VERSION:-dev}
     command: uvicorn shop.order:app --host 0.0.0.0 --port 8000
     environment:
       <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${ORDER_VERSION:-dev}
       DATABASE_URL: *database-url
     depends_on:
       postgres: {condition: service_healthy}
@@ -59,9 +62,11 @@ services:
 
   inventory:
     <<: *service
+    image: shop-rl/shop:${INVENTORY_VERSION:-dev}
     command: uvicorn shop.inventory:app --host 0.0.0.0 --port 8000
     environment:
       <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${INVENTORY_VERSION:-dev}
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -70,7 +75,11 @@ services:
 
   payment:
     <<: *service
+    image: shop-rl/shop:${PAYMENT_VERSION:-dev}
     command: uvicorn shop.payment:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *otel
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${PAYMENT_VERSION:-dev}
     networks:
       origin: {aliases: [payment-origin]}
 

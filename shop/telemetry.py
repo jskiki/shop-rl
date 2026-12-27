@@ -5,6 +5,7 @@
 
 import logging
 import os
+import socket
 
 from fastapi import FastAPI
 from opentelemetry import metrics, trace
@@ -34,8 +35,11 @@ def setup_telemetry(app: FastAPI, service: str) -> None:
     if "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ:
         return
 
-    # 三类数据都带上服务名，查询时靠它区分是谁发的
-    resource = Resource.create({"service.name": service})
+    # 三类数据都带上服务名，查询时靠它区分是谁发的。
+    # 发布时新旧两个容器会同时运行，所以还要带上容器编号，否则两边的指标会混在一起
+    resource = Resource.create(
+        {"service.name": service, "service.instance.id": socket.gethostname()}
+    )
 
     # 调用链
     tracer_provider = TracerProvider(resource=resource)

@@ -16,6 +16,26 @@ uv run pre-commit run --all-files
 
 检查包括 ruff、pyright、import-linter、pytest 和 gitleaks，GitHub Actions 会再跑一遍。
 
+## 商城
+
+启动一套（同时启动多套的写法见 `shop/compose.yml` 开头）：
+
+```bash
+docker compose -f shop/compose.yml up -d --build --wait
+```
+
+把订单服务切换到某次提交，并留下发布记录（回滚就是再发布一次旧版本）：
+
+```bash
+uv run python -m shop.ops.release order HEAD --note "调整下单流程"
+```
+
+查看发布记录：
+
+```bash
+docker compose -f shop/compose.yml exec postgres psql -U shop -x -c "SELECT * FROM releases"
+```
+
 ## 约定
 
 - `core` 不得引用其他顶层目录，也不得引用 langgraph、verl、trl，由 import-linter 强制检查（[原因](docs/adr/0001-core-no-frameworks.md)）。

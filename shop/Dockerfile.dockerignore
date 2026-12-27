@@ -4,3 +4,5 @@
 !uv.lock
 !shop
 **/__pycache__
+# 发布、压测脚本在宿主机上运行
+shop/ops
