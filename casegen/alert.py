@@ -99,6 +99,23 @@ def wait_for_alert(grafana: httpx.Client, timeout: float) -> dict[str, Any] | No
     return None
 
 
+def wait_until_normal(grafana: httpx.Client, timeout: float) -> bool:
+    """每 5 秒检查一次，直到两个指标都回到阈值以下；超时返回 False。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        reading = read_metrics(grafana)
+        # 查不到数据不等于正常，要继续等
+        if reading and make_alert(reading, datetime.now(UTC)) is None:
+            return True
+        time.sleep(CHECK_INTERVAL_SECONDS)
+    return False
+
+
+def save_alert(alert: dict[str, Any], output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(alert, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="等待告警，触发后写出 alert.json")
     parser.add_argument("--project", default="shop-1", help="哪一套商城（默认 shop-1）")
@@ -111,8 +128,7 @@ def main() -> None:
         alert = wait_for_alert(grafana, args.timeout)
     if alert is None:
         raise SystemExit(f"{args.timeout:g} 秒内没有触发告警")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(alert, indent=2) + "\n")
+    save_alert(alert, output)
     print(f"已触发告警，写入 {output}")
 
 
