@@ -22,6 +22,7 @@ from opentelemetry.sdk.logs import LoggerProvider
 from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -29,6 +30,13 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 # 商城代码统一用这个 logger，只有它的日志会上报
 logger = logging.getLogger("shop")
 logger.setLevel(logging.INFO)
+
+# 请求耗时的分档（秒）。P95 是按分档估算的，默认在 1 到 2.5 之间没有分档，
+# 慢 1 秒会被估成 2 秒以上，所以加上 1.25、1.5 和 2
+DURATION_BUCKETS = (
+    *(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75),
+    *(1, 1.25, 1.5, 2, 2.5, 5, 7.5, 10),
+)
 
 
 def setup_telemetry(app: FastAPI, service: str) -> None:
@@ -48,7 +56,13 @@ def setup_telemetry(app: FastAPI, service: str) -> None:
 
     # 指标
     reader = PeriodicExportingMetricReader(OTLPMetricExporter())
-    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
+    durations = View(
+        instrument_name="http.*.request.duration",  # 收到的请求和发出的请求
+        aggregation=ExplicitBucketHistogramAggregation(DURATION_BUCKETS),
+    )
+    metrics.set_meter_provider(
+        MeterProvider(resource=resource, metric_readers=[reader], views=[durations])
+    )
 
     # 日志：一份上报，一份打印出来给 docker logs 看
     logger_provider = LoggerProvider(resource=resource)
